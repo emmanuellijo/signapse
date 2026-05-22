@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Signapse — How Are You</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0f0f0e;
+      overflow: hidden;
+      font-family: 'Instrument Sans', 'Segoe UI', sans-serif;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* Back button — sits on top of canvas */
+    #back-btn {
+      position: fixed;
+      top: 20px;
+      left: 20px;
+      z-index: 100;
+      background: rgba(0,0,0,0.55);
+      border: 1px solid rgba(255,255,255,0.15);
+      color: rgba(255,255,255,0.85);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 8px 18px;
+      border-radius: 50px;
+      cursor: pointer;
+      backdrop-filter: blur(10px);
+      transition: background 0.2s;
+      /* 
+        HOW TO LINK THIS BACK BUTTON TO FIGMA:
+        Replace "javascript:history.back()" below with your
+        Figma prototype share link if opening in an iframe,
+        or just leave as-is — it goes back in browser history.
+      */
+    }
+    #back-btn:hover { background: rgba(255,255,255,0.12); }
+
+    /* Done button — appears after sign is held */
+    #done-btn {
+      position: fixed;
+      bottom: 40px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 100;
+      background: #1D9E75;
+      color: #0f0f0e;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 14px 40px;
+      border-radius: 50px;
+      border: none;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.4s;
+      /*
+        HOW TO LINK THIS TO YOUR NEXT FIGMA SCREEN:
+        Replace the window.location.href line in the script below
+        with your Figma prototype share link for the next screen.
+        Or just leave it — it shows a celebration overlay.
+      */
+    }
+    #done-btn.visible {
+      opacity: 1;
+      pointer-events: all;
+    }
+
+    /* Celebration overlay */
+    #celebration {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(15,15,14,0.92);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.4s;
+    }
+    #celebration.visible {
+      opacity: 1;
+      pointer-events: all;
+    }
+    #celebration .emoji {
+      font-size: 4rem;
+      animation: bounce 1s ease infinite alternate;
+    }
+    @keyframes bounce {
+      from { transform: translateY(0); }
+      to   { transform: translateY(-14px); }
+    }
+    #celebration h1 {
+      font-size: 2.8rem;
+      color: #f5f2eb;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    #celebration p {
+      font-size: 14px;
+      color: #7a7870;
+      font-family: 'Space Mono', monospace;
+    }
+    #celebration button {
+      margin-top: 1rem;
+      background: transparent;
+      border: 1.5px solid rgba(255,255,255,0.2);
+      color: #f5f2eb;
+      font-family: inherit;
+      font-size: 14px;
+      padding: 12px 32px;
+      border-radius: 50px;
+      cursor: pointer;
+      transition: border-color 0.2s;
+    }
+    #celebration button:hover { border-color: #1D9E75; color: #1D9E75; }
+  </style>
+</head>
+<body>
+
+  <button id="back-btn" onclick="history.back()">← Back</button>
+
+  <canvas id="c"></canvas>
+
+  <button id="done-btn" onclick="showCelebration()">Continue →</button>
+
+  <div id="celebration">
+    <div class="emoji">👍</div>
+    <h1>How Are You</h1>
+    <p>Sign completed — well done!</p>
+    <button onclick="resetSign()">Try Again</button>
+  </div>
+
+  <script>
+  // ── CANVAS + VIDEO SETUP ─────────────────────────────────────────
+  const canvas   = document.getElementById('c')
+  const ctx      = canvas.getContext('2d')
+  const video    = document.createElement('video')
+  video.autoplay = true
+  video.muted    = true
+  video.playsInline = true
+
+  function resize() {
+    canvas.width  = window.innerWidth
+    canvas.height = window.innerHeight
+  }
+  resize()
+  window.addEventListener('resize', resize)
+
+  // Start camera
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false })
+    .then(stream => {
+      video.srcObject = stream
+      video.play()
+    })
+    .catch(() => {
+      // Camera denied — show placeholder, animation still works
+    })
+
+  // ── STATE ─────────────────────────────────────────────────────────
+  const posHistX = []
+  const HIST     = 16
+  const THRESHOLD = 0.65
+  let holdStart   = null
+  const HOLD_MS   = 2000
+  let signDone    = false
+
+  // ── DETECTION (via hand tracking approximation) ───────────────────
+  // NOTE: Full hand tracking needs ml5/MediaPipe.
+  // For Option 1 (no libraries), detection is simulated —
+  // the "done" button appears after 8 seconds so the user can
+  // tap it themselves to proceed. Swap in ml5 later for real detection.
+  let autoTimer = null
+
+  function startAutoTimer() {
+    if (autoTimer) return
+    autoTimer = setTimeout(() => {
+      if (!signDone) {
+        document.getElementById('done-btn').classList.add('visible')
+      }
+    }, 8000) // show "Continue" after 8s
+  }
+
+  function showCelebration() {
+    document.getElementById('done-btn').classList.remove('visible')
+    document.getElementById('celebration').classList.add('visible')
+    signDone = true
+    /*
+      TO NAVIGATE TO YOUR NEXT FIGMA SCREEN INSTEAD OF THIS OVERLAY:
+      Replace the two lines above with:
+        window.open('YOUR_FIGMA_PROTOTYPE_NEXT_SCREEN_URL', '_parent')
+      
+      Or if this page is in an iframe inside Figma embed:
+        window.parent.postMessage({ action: 'nextScreen' }, '*')
+    */
+  }
+
+  function resetSign() {
+    document.getElementById('celebration').classList.remove('visible')
+    signDone  = false
+    autoTimer = null
+    startAutoTimer()
+  }
+
+  // ── ANIMATION LOOP ────────────────────────────────────────────────
+  function loop() {
+    const W = canvas.width
+    const H = canvas.height
+
+    ctx.clearRect(0, 0, W, H)
+
+    // Draw mirrored camera
+    if (video.readyState >= 2) {
+      ctx.save()
+      ctx.translate(W, 0)
+      ctx.scale(-1, 1)
+      ctx.drawImage(video, 0, 0, W, H)
+      ctx.restore()
+    } else {
+      ctx.fillStyle = '#111'
+      ctx.fillRect(0, 0, W, H)
+    }
+
+    // Dark overlay
+    ctx.fillStyle = 'rgba(0,0,0,0.52)'
+    ctx.fillRect(0, 0, W, H)
+
+    // Sign animation
+    if (!signDone) drawSign(W, H)
+
+    // HUD labels
+    ctx.fillStyle   = 'rgba(255,255,255,0.9)'
+    ctx.font        = 'bold 22px Segoe UI, sans-serif'
+    ctx.textAlign   = 'center'
+    ctx.fillText('How Are You', W / 2, 52)
+    ctx.font        = '12px monospace'
+    ctx.fillStyle   = 'rgba(255,255,255,0.4)'
+    ctx.fillText('fingers right  →  sweep left  →  thumbs up', W / 2, 76)
+
+    startAutoTimer()
+    requestAnimationFrame(loop)
+  }
+  loop()
+
+  // ── EASING + LERP ─────────────────────────────────────────────────
+  function eased(t) {
+    t = Math.max(0, Math.min(1, t))
+    return 0.5 - 0.5 * Math.cos(Math.PI * t)
+  }
+  function lerp(a, b, t) { return a + (b - a) * t }
+
+  // ── DASHED LINE ───────────────────────────────────────────────────
+  function dashedLine(x1, y1, x2, y2, dl, gl) {
+    const d  = Math.hypot(x2 - x1, y2 - y1)
+    const ux = (x2 - x1) / d, uy = (y2 - y1) / d
+    let pos = 0, on = true
+    while (pos < d) {
+      const seg = on ? dl : gl
+      if (on) {
+        ctx.beginPath()
+        ctx.moveTo(x1 + ux * pos, y1 + uy * pos)
+        ctx.lineTo(x1 + ux * Math.min(pos + seg, d), y1 + uy * Math.min(pos + seg, d))
+        ctx.stroke()
+      }
+      pos += seg; on = !on
+    }
+  }
+
+  // ── SIGN DRAW ─────────────────────────────────────────────────────
+  function drawSign(W, H) {
+    const T = (performance.now() % 3200) / 3200
+    let xPhase, closeT
+
+    if (T < 0.15)      { xPhase = 0; closeT = 0 }
+    else if (T < 0.72) { const p = (T - 0.15) / 0.57; xPhase = eased(p); closeT = eased(p) }
+    else if (T < 0.86) { xPhase = 1; closeT = 1 }
+    else               { const p = (T - 0.86) / 0.14; xPhase = 1 - eased(p); closeT = 1 - eased(p) }
+
+    const startX = W * 0.70
+    const endX   = W * 0.30
+    const hy     = H * 0.50
+    const hx     = lerp(startX, endX, xPhase)
+
+    // Trail
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)'
+    ctx.lineWidth   = 1.5
+    dashedLine(startX, hy, endX, hy, 6, 9)
+
+    // Arrow
+    const pulse = 0.25 + 0.25 * Math.sin(performance.now() / 320)
+    ctx.strokeStyle = `rgba(255,255,255,${pulse})`
+    ctx.lineWidth   = 2.5
+    ctx.lineCap     = 'round'
+    const ay        = hy + 105
+    ctx.beginPath(); ctx.moveTo(startX + 10, ay); ctx.lineTo(endX - 10, ay); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(endX - 10, ay); ctx.lineTo(endX + 12, ay - 9); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(endX - 10, ay); ctx.lineTo(endX + 12, ay + 9); ctx.stroke()
+
+    // Ghost
+    if (xPhase > 0.08 && xPhase < 0.90) {
+      drawHand(lerp(startX, hx, 0.42), hy, Math.min(closeT * 0.5, 1), true)
+    }
+
+    // Main hand
+    drawHand(hx, hy, closeT, false)
+
+    // Labels
+    ctx.textAlign = 'center'
+    ctx.font      = '600 11px Segoe UI, sans-serif'
+    ctx.fillStyle = 'rgba(255,255,255,0.45)'
+    ctx.fillText('① flat hand',  startX, hy - 108)
+    ctx.fillText('② sweep left', W / 2,  ay + 18)
+    ctx.fillText('③ thumbs up',  endX,   hy - 108)
+  }
+
+  // ── DRAW HAND ─────────────────────────────────────────────────────
+  function drawHand(cx, cy, closeT, ghost) {
+    closeT      = Math.max(0, Math.min(1, closeT))
+    const ec    = eased(closeT)
+    const alpha = ghost ? 0.13 : 0.82
+    const s     = 34
+
+    const col = (a) => `rgba(255,255,255,${a * alpha})`
+
+    ctx.save()
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+
+    const palmW = lerp(s * 1.6, s * 2.2, ec)
+    const palmH = lerp(s * 2.8, s * 2.0, ec)
+    const palmX = cx + lerp(s * 0.1, -s * 0.1, ec)
+
+    ctx.strokeStyle = col(1); ctx.fillStyle = col(0.1); ctx.lineWidth = 2
+    ctx.beginPath()
+    if (ctx.roundRect) {
+      ctx.roundRect(palmX - palmW / 2, cy - palmH / 2, palmW, palmH, palmH * 0.28)
+    } else {
+      ctx.rect(palmX - palmW / 2, cy - palmH / 2, palmW, palmH)
+    }
+    ctx.fill(); ctx.stroke()
+
+    const fSpO = (palmH * 0.55) / 3
+    for (let i = 0; i < 4; i++) {
+      const oBX = palmX + palmW * 0.46
+      const oBY = cy + lerp(-1.5, 1.5, i / 3) * fSpO
+      const cBX = palmX + lerp(-0.34, 0.34, i / 3) * palmW
+      const cBY = cy - palmH * 0.46
+      const bx  = lerp(oBX, cBX, ec), by = lerp(oBY, cBY, ec)
+      const fL  = s * (i === 0 || i === 3 ? 1.9 : 2.1)
+      const tipX = lerp(oBX + fL, cBX + (i - 1.5) * s * 0.12, ec)
+      const tipY = lerp(oBY,      cy + palmH * 0.35, ec)
+      const mX = lerp(bx, tipX, 0.52), mY = lerp(by, tipY, 0.52)
+      ctx.strokeStyle = col(1); ctx.lineWidth = s * 0.82
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(mX, mY); ctx.stroke()
+      ctx.beginPath(); ctx.moveTo(mX, mY); ctx.lineTo(tipX, tipY); ctx.stroke()
+    }
+
+    const tbx = palmX - palmW * 0.35, tby = cy - palmH * 0.25
+    const tmx = lerp(palmX - palmW * 0.52, palmX - palmW * 0.65, ec)
+    const tmy = lerp(cy - palmH * 0.18,    cy - palmH * 0.55, ec)
+    const ttx = lerp(palmX - palmW * 0.08, palmX - palmW * 0.18, ec)
+    const tty = lerp(cy - palmH * 0.50,    cy - palmH * 0.5 - s * 1.8, ec)
+
+    ctx.strokeStyle = col(1); ctx.lineWidth = s * 0.82
+    ctx.beginPath(); ctx.moveTo(tbx, tby); ctx.lineTo(tmx, tmy); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(tmx, tmy); ctx.lineTo(ttx, tty); ctx.stroke()
+
+    if (!ghost && closeT > 0.78) {
+      const ga = (closeT - 0.78) / 0.22
+      for (let gr = 22; gr > 0; gr -= 5) {
+        ctx.fillStyle = `rgba(255,255,255,${0.18 * ga})`
+        ctx.beginPath(); ctx.arc(ttx, tty, gr, 0, Math.PI * 2); ctx.fill()
+      }
+      ctx.fillStyle = `rgba(255,255,255,${0.92 * ga})`
+      ctx.beginPath(); ctx.arc(ttx, tty, s * 0.45, 0, Math.PI * 2); ctx.fill()
+    }
+    ctx.restore()
+  }
+  </script>
+</body>
+</html>
